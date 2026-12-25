@@ -59,7 +59,9 @@ button.word{font:inherit;color:#000;background:transparent;border:0;padding:.1em
 .sheet text{fill:#000;fill-opacity:0;white-space:pre;cursor:text}
 .sheet text::selection{fill-opacity:0;background:rgba(0,0,0,.3)}
 .sheet text.show{fill-opacity:1;font-family:serif}
-.bar form{display:inline} .bar input[type=number]{width:4.5em}
+.bar form{display:inline}
+.bm{float:right} .bm button{font:inherit;padding:.4em .7em;border:1px solid #000;background:#fff;color:#000}
+.bm button.saved{background:#000;color:#fff} .bar input[type=number]{width:4.5em}
 .bar a,.bar b{display:inline-block;padding:.5em .7em;border:1px solid #000;margin:0 .2em .4em 0}
 </style>
 {% if session.get('ok') %}<p><a href="/">All documents</a> | <a href="/logout">Lock</a></p>{% endif %}
@@ -177,6 +179,14 @@ def pdf_view(name, data):
             return next((i for i, m in enumerate(saved)
                          if any(mid in pymupdf.Rect(r) for r in m)), None)
 
+        bookmarks = marks.get("_bookmarks", {}).get(name, [])
+
+        if request.method == "POST" and request.form.get("w") == "bm":
+            pages = sorted(set(bookmarks) ^ {n})  # add it, or remove it if present
+            marks.setdefault("_bookmarks", {})[name] = pages
+            save_highlights(marks, sha)
+            return redirect(address(start=start))
+
         if request.method == "POST":
             w = request.form.get("w", type=int)
             if mode != "hl" or w is None or not 0 <= w < len(words):
@@ -259,7 +269,11 @@ def pdf_view(name, data):
         hint = ("Now tap the last word." if start is not None else
                 "Tap a first and last word. Tap a highlight to remove it.")
     sheet = ' class="sheet"'
-    return page(f'<div class="bar">{nav}{tools}</div><div class="bar">{jump}</div><p>{hint}</p>'
+    saved_here = n in bookmarks
+    ribbon = (f'<form class="bm" method="post" action="{html.escape(address(start=start))}">'
+              f'<button name="w" value="bm" class="{"saved" if saved_here else ""}">'
+              f'{"&#9733; Saved" if saved_here else "&#9734; Bookmark"}</button></form>')
+    return page(f'{ribbon}<div class="bar">{nav}{tools}</div><div class="bar">{jump}</div><p>{hint}</p>'
                 f'<form method="post" action="{html.escape(address(start=start))}"{sheet}>'
                 f'{content}</form><div class="bar">{nav}</div>')
 
@@ -322,9 +336,18 @@ def documents():
 
 @app.route("/")
 def index():
-    items = "".join(
-        f'<li><a href="{html.escape(url_for("read", name=n))}">{html.escape(n)}</a></li>'
-        for n in documents())
+    try:
+        bookmarks = load_highlights()[0].get("_bookmarks", {})
+    except (URLError, ValueError) as e:
+        app.logger.warning("Bookmarks unavailable: %s", e)
+        bookmarks = {}
+    items = ""
+    for name in documents():
+        def link(label, **args):
+            return f'<a href="{html.escape(url_for("read", name=name, **args))}">{label}</a>'
+        saved = " ".join(link(f"p. {p}", p=p) for p in bookmarks.get(name, []))
+        items += f"<li>{link(html.escape(name))}"
+        items += f"<br>&#9733; {saved}</li>" if saved else "</li>"
     return page(f"<h1>Documents</h1><ul>{items or '<li>No files yet.</li>'}</ul>")
 
 
