@@ -3,3 +3,4 @@ flask
 pypdf
 gunicorn
 python-dotenv
+pymupdf
