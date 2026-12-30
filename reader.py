@@ -19,15 +19,13 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent / ".env")
 
-REPO = os.environ.get("GITHUB_REPO", "")
-TOKEN = os.environ.get("GITHUB_TOKEN", "")
+REPO = os.environ["GITHUB_REPO"]
+TOKEN = os.environ["GITHUB_TOKEN"]  # Contents: Read and write
 TYPES = (".md", ".txt", ".pdf", ".epub")
 DOCS = Path(__file__).parent / "docs"
 PASSWORD = os.environ["READER_PASSWORD"]
 IDLE_SECONDS = 10 * 60
 IMAGE_WIDTH = 1400  # pixels: sharp on Kindle and phone screens
-HIGHLIGHTS = Path(__file__).parent / "highlights.json"
-SYNC = os.environ.get("HIGHLIGHTS_TO_GITHUB") == "1"  # token needs write access
 
 app = Flask(__name__)
 app.secret_key = os.environ["SECRET_KEY"]
@@ -59,6 +57,9 @@ button.word{font:inherit;color:#000;background:transparent;border:0;padding:.1em
 .sheet text{fill:#000;fill-opacity:0;white-space:pre;cursor:text}
 .sheet text::selection{fill-opacity:0;background:rgba(0,0,0,.3)}
 .sheet text.show{fill-opacity:1;font-family:serif}
+.touch .sheet{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.sheet text.pick{fill-opacity:1;fill:#000;text-decoration:underline;stroke:#000;stroke-width:.3}
+#remove{position:fixed;bottom:1em;left:20%;width:60%;font-size:1.2em;padding:.7em;background:#000;color:#fff;border:0}
 .bar form{display:inline}
 .bm{float:right} .bm button{font:inherit;padding:.4em .7em;border:1px solid #000;background:#fff;color:#000}
 .bm button.saved{background:#000;color:#fff} .bar input[type=number]{width:4.5em}
@@ -68,31 +69,98 @@ button.word{font:inherit;color:#000;background:transparent;border:0;padding:.1em
 <div id="view">{{ body|safe }}</div>
 <script>
 (function(){
-  var busy = false;
-  document.addEventListener("click", function(e){
-    var t = e.target, tap = t.tagName === "BUTTON" && t.name === "w";
-    var link = t.tagName === "A" && t.hasAttribute("data-swap");
-    if (!tap && !link) return;
-    e.preventDefault();
+  var busy = false, timer = null, first = null, last = null, sx = 0, sy = 0, held = false;
+  if ("ontouchstart" in window) document.documentElement.className = "touch";
+
+  function send(url, body, isLink, toTop){
     if (busy) return;
     busy = true;
-    var url = tap ? t.form.getAttribute("action") : t.getAttribute("href");
-    if (tap) t.className += " on";
     var x = new XMLHttpRequest();
-    x.open(tap ? "POST" : "GET", url);
-    if (tap) x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+    x.open(body === null ? "GET" : "POST", url);
+    if (body !== null) x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
     x.onload = function(){
+      busy = false;
       var box = document.createElement("div");
       box.innerHTML = x.responseText;
       var fresh = box.querySelector("#view"), old = document.getElementById("view");
-      if (!fresh || x.status !== 200) { location.reload(); return; }
+      if (x.status !== 200 || !fresh) {
+        if (x.status === 502) alert("Not saved to GitHub. Check the token permission.");
+        location.reload(); return;
+      }
       old.parentNode.replaceChild(fresh, old);
-      if (link && window.history.replaceState) history.replaceState(null, "", url);
-      if (link && t.hasAttribute("data-top")) window.scrollTo(0, 0);
-      busy = false;
+      if (isLink && window.history.replaceState) history.replaceState(null, "", url);
+      if (toTop) window.scrollTo(0, 0);
     };
-    x.onerror = function(){ busy = false; };
-    x.send(tap ? "w=" + t.value : null);
+    x.onerror = function(){ busy = false; alert("No connection. Not saved."); };
+    x.send(body);
+  }
+  function pageUrl(){ return document.querySelector("form.sheet").getAttribute("action"); }
+  function wordAt(t){
+    var el = document.elementFromPoint(t.clientX, t.clientY);
+    return el && el.getAttribute && el.getAttribute("data-w") !== null ? el : null;
+  }
+  function paint(){
+    var all = document.querySelectorAll(".sheet text");
+    var a = first === null ? 1 : Math.min(first, last), b = first === null ? 0 : Math.max(first, last);
+    for (var i = 0; i < all.length; i++) {
+      var cls = (all[i].getAttribute("class") || "").replace(/ ?pick/, "");
+      all[i].setAttribute("class", i >= a && i <= b ? cls + " pick" : cls);
+    }
+  }
+  function removeButton(h){
+    var old = document.getElementById("remove");
+    if (old) old.parentNode.removeChild(old);
+    if (h === null) return;
+    var btn = document.createElement("button");
+    btn.id = "remove"; btn.innerHTML = "Remove highlight";
+    btn.onclick = function(){ send(pageUrl(), "w=remove&h=" + h); removeButton(null); };
+    document.body.appendChild(btn);
+  }
+  function reset(){ clearTimeout(timer); held = false; first = last = null; paint(); }
+
+  document.addEventListener("touchstart", function(e){
+    reset();
+    if (e.touches.length !== 1) return;
+    var el = wordAt(e.touches[0]);
+    if (!el) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    timer = setTimeout(function(){
+      held = true; first = last = +el.getAttribute("data-w"); paint();
+    }, 450);
+  });
+  document.addEventListener("touchmove", function(e){
+    var t = e.touches[0];
+    if (held) {
+      e.preventDefault();  // no scrolling while dragging a highlight
+      var el = wordAt(t);
+      if (el) { last = +el.getAttribute("data-w"); paint(); }
+    } else if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) {
+      clearTimeout(timer);  // it is a scroll
+    }
+  }, {passive: false});
+  document.addEventListener("touchend", function(e){
+    clearTimeout(timer);
+    if (!held) return;
+    e.preventDefault();
+    var body = "w=range&a=" + first + "&b=" + last;
+    held = false;
+    send(pageUrl(), body);
+  }, {passive: false});
+  document.addEventListener("touchcancel", reset);
+  document.addEventListener("contextmenu", function(e){
+    if (held || (document.documentElement.className === "touch" && e.target.getAttribute("data-w") !== null)) e.preventDefault();
+  });
+
+  document.addEventListener("click", function(e){
+    var t = e.target;
+    if (t.id === "remove") return;
+    removeButton(t.getAttribute("data-h"));
+    var tap = t.tagName === "BUTTON" && t.name === "w";
+    var link = t.tagName === "A" && t.hasAttribute("data-swap");
+    if (!tap && !link) return;
+    e.preventDefault();
+    if (tap) { t.className += " on"; send(t.form.getAttribute("action"), "w=" + t.value); }
+    else send(t.getAttribute("href"), null, true, t.hasAttribute("data-top"));
   });
 })();
 </script>"""
@@ -121,29 +189,26 @@ HL_URL = f"https://api.github.com/repos/{REPO}/contents/highlights.json"
 
 
 def load_highlights():
-    """Returns (highlights, GitHub file version)."""
-    if not SYNC:
-        text = HIGHLIGHTS.read_text(encoding="utf-8") if HIGHLIGHTS.exists() else "{}"
-        return json.loads(text), None
+    """Highlights and bookmarks from highlights.json in the GitHub repo."""
     try:
         info = json.loads(github(HL_URL, "application/vnd.github+json"))
     except HTTPError as e:
         if e.code == 404:
             return {}, None
-        raise  # never overwrite saved highlights after a failed read
+        raise  # never overwrite saved data after a failed read
     return json.loads(base64.b64decode(info["content"])), info["sha"]
 
 
 def save_highlights(marks, sha):
-    text = json.dumps(marks)
-    if not SYNC:
-        HIGHLIGHTS.write_text(text, encoding="utf-8")
-        return
-    body = {"message": "Update highlights",
-            "content": base64.b64encode(text.encode()).decode()}
+    body = {"message": "Update highlights and bookmarks",
+            "content": base64.b64encode(json.dumps(marks).encode()).decode()}
     if sha:
         body["sha"] = sha
-    github(HL_URL, "application/vnd.github+json", json.dumps(body).encode())
+    try:
+        github(HL_URL, "application/vnd.github+json", json.dumps(body).encode())
+    except HTTPError as e:
+        app.logger.error("GitHub save failed: %s", e)
+        abort(502, "GitHub did not save. Check that the token has Contents: Read and write.")
 
 
 @lru_cache(maxsize=2)
@@ -186,6 +251,29 @@ def pdf_view(name, data):
             marks.setdefault("_bookmarks", {})[name] = pages
             save_highlights(marks, sha)
             return redirect(address(start=start))
+
+        def line_boxes(a, b):
+            lines = {}
+            for x in words[a:b + 1]:
+                key = (x[5], x[6])  # block, line
+                lines[key] = lines.get(key, pymupdf.Rect(x[:4])) | pymupdf.Rect(x[:4])
+            return [list(r) for r in lines.values()]
+
+        if request.method == "POST" and request.form.get("w") in ("range", "remove"):
+            if request.form["w"] == "range":
+                a = request.form.get("a", type=int)
+                b = request.form.get("b", type=int)
+                if a is None or b is None or not (0 <= a < len(words) and 0 <= b < len(words)):
+                    abort(400)
+                saved.append(line_boxes(*sorted((a, b))))
+            else:
+                h = request.form.get("h", type=int)
+                if h is None or not 0 <= h < len(saved):
+                    abort(400)
+                saved.pop(h)
+            marks.setdefault(name, {})[str(n)] = saved
+            save_highlights(marks, sha)
+            return redirect(address())
 
         if request.method == "POST":
             w = request.form.get("w", type=int)
@@ -238,9 +326,11 @@ def pdf_view(name, data):
     else:  # image with real text on top: visible in Text view, invisible otherwise
         show = "show" if view == "text" else ""
         layer = ""
-        for x in words:
+        for i, x in enumerate(words):
             h = x[3] - x[1]
-            layer += (f'<text class="{show}" x="{x[0]:.1f}" y="{x[3] - 0.2 * h:.1f}" font-size="{h * 0.85:.1f}" '
+            hit = marked(x)
+            data_h = "" if hit is None else f' data-h="{hit}"'
+            layer += (f'<text data-w="{i}"{data_h} class="{show}" x="{x[0]:.1f}" y="{x[3] - 0.2 * h:.1f}" font-size="{h * 0.85:.1f}" '
                       f'textLength="{x[2] - x[0]:.1f}" lengthAdjust="spacingAndGlyphs">'
                       f'{html.escape(x[4])} </text>')
         content = (f'<svg viewBox="{clip.x0:.1f} {clip.y0:.1f} {clip.width:.1f} {clip.height:.1f}" '
@@ -269,6 +359,8 @@ def pdf_view(name, data):
         hint = ("Now tap the last word." if start is not None else
                 "Tap a first and last word. Tap a highlight to remove it.")
     sheet = ' class="sheet"'
+    if not mode:
+        hint = "Press and hold a word, then drag to highlight. Tap a highlight to remove it."
     saved_here = n in bookmarks
     ribbon = (f'<form class="bm" method="post" action="{html.escape(address(start=start))}">'
               f'<button name="w" value="bm" class="{"saved" if saved_here else ""}">'
